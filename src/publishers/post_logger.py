@@ -118,14 +118,14 @@ class PostLogger:
         self._save()
 
 
-def fetch_published_signs(marker: str, max_pages: int = 8) -> set:
+def fetch_published_signs(marker: str, max_pages: int = 8, require_full: bool = False) -> set:
     """note.com 上で、タイトルに marker（日次なら日付、週次なら週ラベル）と星座名の両方を含む
     公開記事の星座(en)を返す。
 
     post_log は Actions キャッシュ管理のため並走・復元失敗で空になり二重投稿を招く。
     note.com 本体を正として重複を防ぐ。
     """
-    return set(fetch_published_sign_urls(marker, max_pages))
+    return set(fetch_published_sign_urls(marker, max_pages, require_full=require_full))
 
 
 _contents_cache: dict = {}
@@ -158,6 +158,8 @@ def _all_published_via_login() -> list | None:
     公開APIは1ページ6件しか返さず、全件を見るには数百ページ・数分かかる。
     途中で打ち切ると古いテーマを「未投稿」と誤判定し、丸ごと重複投稿してしまう。
     """
+    import time
+
     import requests
 
     state = _load_session_state()
@@ -168,28 +170,46 @@ def _all_published_via_login() -> list | None:
         if "note.com" in c.get("domain", ""):
             s.cookies.set(c["name"], c["value"], domain=c["domain"], path=c.get("path", "/"))
     items = []
+    total = 0
+    seen = 0
     try:
         for page in range(1, 200):
-            r = s.get(
-                "https://note.com/api/v2/note_list/contents",
-                params={"limit": 100, "page": page},
-                headers={"User-Agent": "Mozilla/5.0", "X-Requested-With": "XMLHttpRequest",
-                         "Accept": "application/json"},
-                timeout=20,
-            )
+            # note は時々 202（中身なし）を返す。間隔を空けて取り直す
+            for attempt in range(5):
+                r = s.get(
+                    "https://note.com/api/v2/note_list/contents",
+                    params={"limit": 100, "page": page},
+                    headers={"User-Agent": "Mozilla/5.0", "X-Requested-With": "XMLHttpRequest",
+                             "Accept": "application/json"},
+                    timeout=20,
+                )
+                if r.status_code == 200:
+                    break
+                time.sleep(3 * (attempt + 1))
             if r.status_code != 200:
                 return None
             data = r.json().get("data", {})
             notes = data.get("notes") or []
+            if page == 1:
+                total = data.get("totalCount") or 0
+            seen += len(notes)
             items += [(n.get("name") or "", n.get("key") or "") for n in notes if n.get("status") == "published"]
             if data.get("isLastPage") or not notes:
                 break
     except Exception:
         return None
+    # 取得中に記事が削除されるとページがずれて古い記事を取りこぼす（エラーにはならない）。
+    # 総件数に届かない一覧は不完全として扱い、部分データで判定しない
+    if total and seen < total - 10:
+        return None
     return items
 
 
-def _creator_contents(max_pages: int) -> list:
+class FullListingUnavailable(RuntimeError):
+    """全公開記事の一覧を取れなかった（部分的なデータで判定すると重複投稿の危険がある）。"""
+
+
+def _creator_contents(max_pages: int, require_full: bool = False) -> list:
     """公開記事の (タイトル, key) を新しい順に取得する。
 
     まずログイン済みAPIで全件を取り、だめなら公開APIで max_pages まで読む。
@@ -204,6 +224,8 @@ def _creator_contents(max_pages: int) -> list:
     if full:
         _contents_cache["all"] = full
         return full
+    if require_full:
+        raise FullListingUnavailable("ログイン済みAPIで全公開記事を取得できませんでした")
 
     for depth, items in _contents_cache.items():
         if depth >= max_pages:
@@ -230,12 +252,16 @@ def _creator_contents(max_pages: int) -> list:
     return items
 
 
-def fetch_published_sign_urls(marker: str, max_pages: int = 8) -> dict:
-    """fetch_published_signs と同じ判定で、{星座(en): 公開URL} を返す。"""
+def fetch_published_sign_urls(marker: str, max_pages: int = 8, require_full: bool = False) -> dict:
+    """fetch_published_signs と同じ判定で、{星座(en): 公開URL} を返す。
+
+    require_full=True のときは全件一覧が取れなければ FullListingUnavailable を投げる
+    （常設テーマは古い記事まで見ないと「未投稿」と誤判定して重複投稿するため）。
+    """
     from src.utils.astrology_data import ZODIAC_SIGNS
 
     found = {}
-    for title, key in _creator_contents(max_pages):
+    for title, key in _creator_contents(max_pages, require_full=require_full):
         if marker not in title:
             continue
         for s in ZODIAC_SIGNS:

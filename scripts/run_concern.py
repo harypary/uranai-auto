@@ -32,6 +32,7 @@ from src.content.concern_themes import (
 from src.content.concern_theme_generator import generate_new_theme
 from src.publishers.note_publisher import NotePublisher
 from src.publishers.post_logger import (
+    FullListingUnavailable,
     PostLogger,
     draft_live_after_wait,
     fetch_published_sign_urls,
@@ -63,7 +64,7 @@ def _has_remaining_signs(plog: PostLogger, theme: dict) -> bool:
     missing = [s["en"] for s in ZODIAC_SIGNS if not plog.is_published(post_type, PERIOD, s["en"])]
     if not missing:
         return False
-    on_note = fetch_published_sign_urls(theme["title"], max_pages=NOTE_SCAN_PAGES)
+    on_note = fetch_published_sign_urls(theme["title"], max_pages=NOTE_SCAN_PAGES, require_full=True)
     for sign_en in missing:
         if sign_en in on_note:
             plog.record_published(post_type, PERIOD, sign_en, on_note[sign_en])
@@ -101,6 +102,15 @@ def _select_theme(plog: PostLogger, gemini: GeminiClient, group: str) -> dict:
 
 
 def main():
+    try:
+        _main()
+    except FullListingUnavailable as e:
+        # 部分的な一覧で判定すると古いテーマを「未投稿」とみなして重複投稿するため、投稿しない
+        logger.error(f"{e} → 重複を避けるため今回は投稿せず終了します（後の実行で再試行）")
+        sys.exit(1)
+
+
+def _main():
     group = os.environ.get("CONCERN_GROUP", "general")
     gemini = GeminiClient()
     plog = PostLogger()
@@ -119,7 +129,7 @@ def main():
 
     # post_log は Actions キャッシュ依存で欠落しうる。note.com 本体を正として
     # 同じテーマの記事が既にある星座を除外する（常設記事なので全期間を深く見る）
-    already_on_note = fetch_published_signs(theme["title"], max_pages=NOTE_SCAN_PAGES)
+    already_on_note = fetch_published_signs(theme["title"], max_pages=NOTE_SCAN_PAGES, require_full=True)
     if already_on_note:
         logger.info(f"note.comで公開済みの星座: {len(already_on_note)}件")
 
