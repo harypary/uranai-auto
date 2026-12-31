@@ -13,6 +13,7 @@ logger = get_logger("horoscope_generator")
 
 PROMPT_DIR = Path(__file__).parent / "prompts"
 PAID_BOUNDARY = "---PAID_BOUNDARY---"
+YEARLY_MIN_PAID_CHARS = 6000
 STRATEGY_FILE = Path(__file__).parent.parent.parent / "output" / "strategy" / "current_strategy.txt"
 
 WEEKDAY_JP = ["月曜日", "火曜日", "水曜日", "木曜日", "金曜日", "土曜日", "日曜日"]
@@ -120,6 +121,12 @@ def generate_daily_title(sign: dict, date_str: str) -> str:
     return _pick(DAILY_TITLE_PATTERNS).format(
         sign=sign["name"], date=date_str, angle=_pick(DAILY_ANGLE_WORDS)
     )
+
+
+def generate_yearly_title(sign: dict, year: int) -> str:
+    """年間鑑定のタイトル。売れた型（キーワード＋占い｜短い問い）に合わせ、
+    年明けに検索される「◯年の運勢」を先頭に置く。"""
+    return f"【{sign['name']}】{year}年の運勢占い｜1年の転機と幸運の月"
 
 
 class HoroscopeGenerator:
@@ -340,6 +347,38 @@ class HoroscopeGenerator:
             f"[月次] {sign['name']} 生成完了: "
             f"ティーザー{len(teaser)}文字 / 有料{len(paid)}文字"
         )
+        return teaser, paid
+
+
+    def generate_yearly(self, sign: dict, year: int) -> Tuple[str, str]:
+        """年間鑑定（1,980円）→ (ティーザー, 有料コンテンツ) を返す"""
+        strategy = _load_strategy()
+        strategy_context = f"\n【売れる記事のための改善戦略（実績データに基づく）】\n{strategy}\n" if strategy else ""
+        prompt = _load_prompt("yearly_horoscope.txt").format(
+            sign_name=sign["name"],
+            symbol=sign["symbol"],
+            period=sign["period"],
+            element=sign["element"],
+            ruling_planet=sign["ruling_planet"],
+            keywords="・".join(sign["keywords"]),
+            year=year,
+            love_stars=_random_stars(3, 5),
+            work_stars=_random_stars(3, 5),
+            money_stars=_random_stars(3, 5),
+            overall_stars=_random_stars(4, 5),
+            strategy_context=strategy_context,
+            style_guide=_load_style_guide(),
+        )
+        raw = self._client.generate(prompt, max_tokens=32768, temperature=0.85)
+        teaser, paid = _split_content(raw)
+        # 1,980円の年間鑑定は量も価値のうち。短く出がちなので一度だけ作り直し、長い方を採る
+        if len(paid) < YEARLY_MIN_PAID_CHARS:
+            logger.info(f"[年間] {sign['name']} 有料{len(paid)}文字で短いため作り直します")
+            raw2 = self._client.generate(prompt, max_tokens=32768, temperature=0.85)
+            teaser2, paid2 = _split_content(raw2)
+            if len(paid2) > len(paid):
+                teaser, paid = teaser2, paid2
+        logger.info(f"[年間] {sign['name']} 生成完了: ティーザー{len(teaser)}文字 / 有料{len(paid)}文字")
         return teaser, paid
 
 

@@ -211,6 +211,40 @@ class CoverImageGenerator:
         logger.info(f"月次カバー画像生成: {output_path}")
         return output_path
 
+    def generate_yearly(
+        self,
+        sign: dict,
+        year: int,
+        output_path: str,
+    ) -> str:
+        """年間鑑定カバー画像を生成"""
+        colors = ELEMENT_COLORS[sign["element"]]
+        start = tuple(max(0, c - 40) for c in colors["bg_start"])
+        end = tuple(max(0, c - 25) for c in colors["bg_end"])
+        accent = ELEMENT_ACCENT[sign["element"]]
+
+        img = _create_gradient(start, end)
+        draw = ImageDraw.Draw(img)
+
+        _add_stars(draw, 160, seed=hash(sign["en"] + "y") % 1000)
+        _add_decorative_circle(draw, accent)
+
+        symbol_font = _load_font(130)
+        draw.text((WIDTH // 2, 200), sign["symbol"], font=symbol_font, fill=(255, 255, 255), anchor="mm")
+
+        name_font = _load_font(64, bold=True)
+        draw.text((WIDTH // 2, 340), f"{sign['name']} {year}年の運勢", font=name_font, fill=(255, 255, 255), anchor="mm")
+
+        sub_font = _load_font(38)
+        draw.text((WIDTH // 2, 420), "1年の転機と幸運の月", font=sub_font, fill=accent, anchor="mm")
+
+        _add_bottom_banner(draw, f"{year}年 年間完全鑑定 ¥1,980", accent)
+
+        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+        img.save(output_path, "PNG", optimize=True)
+        logger.info(f"年間カバー画像生成: {output_path}")
+        return output_path
+
     def generate_numerology(
         self,
         life_path_number: int,
